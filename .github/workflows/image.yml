@@ -146,7 +146,9 @@ jobs:
           retention-days: 1
 
   # One manifest list for every architecture, under every tag the image is
-  # published under -- 'latest', the one PartCAD pulls.
+  # published under -- 'latest'. PartCAD pulls what 'dockerImage' in
+  # 'partcad.yaml' names, which is a manifest list's digest: the one 'Verify'
+  # prints below is what a change to the package writes there.
   manifest:
     needs: publish
     runs-on: ubuntu-latest

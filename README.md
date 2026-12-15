@@ -414,6 +414,30 @@ never a chain through links nobody built (section 8.13 of PartCAD's
   mechanism that no joint joins — a part on a turning arm and the frame the arm
   turns in — collide only with it on.
 
+## The poses PartCAD draws the run from
+
+A PartCAD that draws a run itself (its `feed: poses`, on this package's
+declaration) asks for no picture and no video. It asks instead for the run's
+*poses*: where every body is, at 25 frames a second of simulated time, and each
+joint's position - written as each pose message arrives, at the place the video
+below keeps its frames, frame by frame into the spool its request names, so
+that PartCAD takes each frame while Gazebo is still running, and draws the run
+from any viewpoint, at any size, over any stretch of it, afterwards and without
+running it again (`feed_producer`, `feed_frame`). A frame is the first pose
+message at or past its instant, as a video frame is; its joints are the joint
+states of that same instant, read as the run's own readings read them, without
+waiting for a joint stream that has not got there yet. A feed asking for more
+frames a simulated second than Gazebo publishes pose messages has the run paced
+for it, as `samples` does (see [Parameters](#parameters)). Before the first
+frame, the feed's manifest says what the exporter added to the world PartCAD
+wrote - the ground plane, at its pose, and the lights - and the step, the
+gravity and the length of the run, so that what PartCAD draws is what Gazebo
+saw.
+
+A PartCAD from before that asks for the pictures and the video below, which
+this package still draws: its own drawing stays as the fallback until its
+`partcad:` floor passes the release that draws.
+
 ## Snapshots
 
 PartCAD asks every run for two pictures of the world — one before anything
@@ -430,7 +454,7 @@ reports them beside the result:
 They are what the PartCAD IDE's **Qualification → Simulation** tab shows side by
 side, and `pc qual test --simulation` says where they were written.
 
-They are the world file Gazebo ran, each visual placed where Gazebo's pose
+They are the world PartCAD exported, each visual placed where Gazebo's pose
 messages say its model and its link were at the first reading and at the last,
 rasterized on the CPU with numpy (`snapshot_raster.py`, the same file the MuJoCo
 plugin draws with). Not Gazebo's own renderer: that needs a GPU or EGL, which a
@@ -481,6 +505,36 @@ of the run's budget, and one that would not be finished in time is given up,
 as is one that cannot be drawn or encoded on this machine, with a warning
 saying why.
 
+## What a run keeps
+
+The world Gazebo runs is a copy of the one PartCAD exported, beside it: the
+gravity, the step and the pace a run asks for, and the systems and sensors it
+adds to read the joints and the loads, are written into the copy, and the world
+PartCAD exported stays byte for byte what the exporter wrote (`run_world`).
+With no record asked for, the copy has a name of its own each time and is
+removed when the run is over, so two runs of one world side by side never share
+it.
+
+Asked for a record, the run keeps that copy under a stable name, and what the
+server said while it ran, for the next tool, in PartCAD's record of the run -
+the directory the world was exported into (`keep`):
+
+| type | what it is |
+| --- | --- |
+| `world` | `<world>.run.world`, the world as it ran; every file it names beside it by a relative `<uri>` (the meshes); and the sidecar of PartCAD's names (`<world>.names.json`) |
+| `log` | `<world>.server.log`, everything Gazebo's server wrote, without its colours |
+
+```shell
+pc qual sim export -t world :warehouse     # warehouse.<simulation>.world/: the world that ran, its meshes, its names
+pc qual sim export -t log :warehouse       # what the server said
+```
+
+So the `world` opens in Gazebo as it ran. A file reached through a link is not
+kept, and the run says so in a warning. `keeps:` on the `simulation:`
+declaration says the same, so any other type is refused before anything runs.
+It takes a PartCAD whose sandbox has the record writer; one from before keeps
+nothing, and the copy goes as it would with no record.
+
 ## Where Gazebo comes from
 
 Not from pip — there is no wheel that carries a Gazebo. That is the one way this
@@ -499,8 +553,13 @@ So it is found in this order:
   `ghcr.io/partcad/partcad-sim-gazebo`, this package's own image of ROS Jazzy's
   simulation stack, which is Gazebo Harmonic (`container/Dockerfile`), and
   which is then the second case. It is published for linux/amd64 and
-  linux/arm64, each built natively, as one tag: OSRF's own
+  linux/arm64, each built natively, as one manifest list: OSRF's own
   `osrf/ros:jazzy-simulation`, which it is built the way of, is amd64 alone.
+  `dockerImage` names it by the digest of that list, not by `latest`: `latest`
+  is whatever was published last, so one revision of this package ran in
+  another Gazebo the day the image was rebuilt, and nothing in the package said
+  so. A new image is a new digest written down in `partcad.yaml` with the change
+  that needs it; `image.yml` prints the digest it published.
   Its Python is Ubuntu Noble's 3.12, which `pythonVersion` beside
   `dockerImage` says, so that the environment PartCAD builds in it is for
   the version that is there.
@@ -731,11 +790,11 @@ Every test that starts a Gazebo is skipped where there is none. They run in the
 image the simulation itself uses, by one script, from the root of a checkout:
 
 ```shell
-container/test.sh ghcr.io/partcad/partcad-sim-gazebo:latest [pytest arguments]
+container/test.sh ghcr.io/partcad/partcad-sim-gazebo@sha256:<the digest in partcad.yaml> [pytest arguments]
 ```
 
-CI runs it on every push and pull request against the published image (the
-`gazebo` job of `test.yml`), and against every image `image.yml` builds: the
+CI runs it on every push and pull request against the image `partcad.yaml`
+pins (the `gazebo` job of `test.yml`), and against every image `image.yml` builds: the
 one a change to `container/` has just built, and the one it publishes, before
 `latest` moves to it. It fails if any test was skipped for want of a
 Gazebo, which is what an image whose Gazebo this plugin cannot find would
@@ -748,6 +807,13 @@ and no pose, publishes and then dies, or is too slow for its budget, and checks
 that every program it was run as is gone afterwards. It needs
 nothing but the standard library and a POSIX system. Its last test runs a world a
 real Gazebo refuses, and is skipped without one, like the ones below.
+
+`test_feed.py` runs the same fake for the poses feed and for what a run keeps:
+the frames written as the messages arrive, the manifest, the pace a feed asks
+for, a spool that cannot be written, the world exported left as it was and the
+copy that ran kept under its stable name with the server's log, and the image
+pinned by its digest. What needs PartCAD's `feed` or `record` module is skipped
+on a PartCAD without it.
 
 `test_simulate_gazebo.py` says why an end-to-end run is not among what it checks.
 It needs `partcad` for the tests that start a run, as do `test_joints.py` and

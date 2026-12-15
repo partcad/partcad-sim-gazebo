@@ -738,16 +738,22 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 class Lines:
     """The end of what a program writes on a stream, read on a thread so the program never blocks on it."""
 
-    def __init__(self, stream, keep=STDERR_LINES, watch=(NO_SYSTEMS,)):
+    def __init__(self, stream, keep=STDERR_LINES, watch=(NO_SYSTEMS,), log=None):
         """Read 'stream' on a thread, keeping its last 'keep' lines, and remembering for good which of the
-        texts in 'watch' any line has had in it: a line that matters is not lost to the lines after it."""
+        texts in 'watch' any line has had in it: a line that matters is not lost to the lines after it.
+        With 'log', a file open for writing text, every line is written there too, and the file closed
+        once the stream ends: the server's log a run keeps ('keep')."""
         self.kept = collections.deque(maxlen=keep)
         self.watch = tuple(watch)
         self.heard = set()
+        self.log = log
         self.thread = None
         if stream is not None and not isinstance(stream, (str, bytes)) and hasattr(stream, "__iter__"):
             self.thread = threading.Thread(target=self._read, args=(stream,), daemon=True)
             self.thread.start()
+        elif log is not None:
+            # No stream to read: the log is whole, and empty, as it is.
+            log.close()
 
     def _read(self, stream):
         """Keep each line as it comes, without the colours, and note what 'watch' is waiting for."""
@@ -758,8 +764,16 @@ class Lines:
                 line = _ANSI.sub("", line.rstrip("\n"))
                 self.heard.update(text for text in self.watch if text in line)
                 self.kept.append(line)
+                if self.log is not None:
+                    self.log.write(line + "\n")
         except (OSError, ValueError):
             pass
+        finally:
+            if self.log is not None:
+                try:
+                    self.log.close()
+                except OSError:
+                    pass
 
     def tail(self, wait=0.5):
         """What has been kept, once the stream has had 'wait' seconds to finish."""
@@ -1070,8 +1084,8 @@ def world_gravity(path, gravity=None):
     The world arrives with the scene's gravity in it, or with none, which is
     Gazebo's own. 'gravity' is what a 'qual: sim:' entry passed in 'params'
     for this one run, and it is the explicit answer that beats the scene's --
-    so it is written into the file Gazebo is about to load, which is also the
-    file the snapshots are drawn from and the run directory keeps. This
+    so it is written into the file Gazebo is about to load: the copy of the
+    exported world that runs ('run_world'), which a record keeps. This
     package's declaration states no default for it, deliberately: a default
     would be passed in every request and replace every scene's.
 
@@ -1132,7 +1146,7 @@ def world_physics(path, timestep=None, real_time_factor=None):
 
     Written into the first '<physics>' the world has, or a new one, as
     'world_gravity' writes the gravity: into the file the server is about to
-    load, which the run directory keeps.
+    load, the copy of the exported world that runs ('run_world').
     """
     from xml.etree import ElementTree
 
@@ -2698,6 +2712,188 @@ def fill(reading, streams, warnings, patience=PATIENCE, names=AS_WRITTEN, late=N
     return in_step
 
 
+def record_of(request):
+    """PartCAD's record of the run ('record'), to keep what it ran for 'pc qual sim export'; None where it asked for none."""
+    try:
+        import record
+    except ImportError:
+        return None
+    kept = record.Record(request)
+    return kept if kept else None
+
+
+def run_world(scene_file, keeping):
+    """The copy of the world that is run, beside it: what the server loads, the exported world left as it was.
+
+    Everything a run writes into a world - its gravity, its step and its pace
+    ('world_gravity', 'world_physics'), what publishes its joints and measures
+    its loads ('prepare_world') - goes into this copy, and the world PartCAD
+    exported stays byte for byte what the exporter wrote. Beside it, because a
+    world names its meshes relative to where it is. Kept for PartCAD's record
+    ('keeping') under a stable name, '<stem>.run<extension>'; otherwise under a
+    name of its own each time and removed when the run is over, so that two runs
+    of one world beside each other never share it.
+    """
+    stem, extension = os.path.splitext(os.path.basename(scene_file))
+    directory = os.path.dirname(os.path.abspath(scene_file))
+    if keeping:
+        copy = os.path.join(directory, "%s.run%s" % (stem, extension or ".world"))
+        if os.path.lexists(copy):
+            os.remove(copy)
+        shutil.copyfile(scene_file, copy)
+        return copy
+    handle, copy = tempfile.mkstemp(prefix="%s.run." % stem, suffix=extension or ".world", dir=directory)
+    with os.fdopen(handle, "wb") as out, open(scene_file, "rb") as source:
+        shutil.copyfileobj(source, out)
+    return copy
+
+
+def feed_producer(request):
+    """The poses feed PartCAD asked for, as a producer of it ('feed'), or None where it asked for none.
+
+    A PartCAD that draws a run itself asks for the poses of its bodies instead of
+    pictures (its 'feed: poses' on this package's declaration): where every body
+    is, at the feed's rate, written as each pose message arrives, so that
+    PartCAD takes each frame while Gazebo is still running. One from before feeds
+    has no 'feed' module to import and asks for none, and is answered with the
+    pictures and the video it asked for, drawn here, as it always was.
+    """
+    try:
+        import feed
+    except ImportError:
+        return None
+    producer = feed.Producer(request)
+    return producer if producer.active else None
+
+
+def added_to_world(world_file):
+    """What the exporter added to the world PartCAD wrote, for the feed's manifest: what Gazebo saw that PartCAD did not.
+
+    Each model holding a '<plane>' - the ground plane, at its model's pose, its
+    normal turned by it - and each light ('add_ground_plane', 'add_sun' in
+    'export_world.py'), in millimetres in the world's frame.
+    """
+    try:
+        root = ElementTree.parse(world_file).getroot()
+    except (OSError, ElementTree.ParseError):
+        return []
+    world = root if root.tag == "world" else root.find("world")
+    if world is None:
+        return []
+    added = []
+    for model in world.findall("model"):
+        plane = model.find(".//geometry/plane")
+        if plane is None:
+            continue
+        pose = [float(v) for v in ((model.findtext("pose") or "").split() + ["0"] * 6)[:6]]
+        normal = [float(v) for v in ((plane.findtext("normal") or "0 0 1").split() + ["0"] * 3)[:3]]
+        roll, pitch, yaw = pose[3:6]
+        normal = _turned(normal, roll, pitch, yaw)
+        added.append(
+            {
+                "kind": "plane",
+                "origin": [v * MM_PER_M for v in pose[:3]],
+                "normal": normal,
+                "name": model.get("name") or "plane",
+            }
+        )
+    for light in world.findall("light"):
+        added.append({"kind": "light", "name": light.get("name") or "light"})
+    return added
+
+
+def _turned(vector, roll, pitch, yaw):
+    """'vector' turned by SDFormat's roll, pitch and yaw (about X, then Y, then Z, fixed axes)."""
+    x, y, z = vector
+    y, z = y * math.cos(roll) - z * math.sin(roll), y * math.sin(roll) + z * math.cos(roll)
+    x, z = x * math.cos(pitch) + z * math.sin(pitch), -x * math.sin(pitch) + z * math.cos(pitch)
+    x, y = x * math.cos(yaw) - y * math.sin(yaw), x * math.sin(yaw) + y * math.cos(yaw)
+    return [x, y, z]
+
+
+def keep(kept, run_file, log_file, scene_file, warnings):
+    """Keep the world Gazebo ran and its server's log in PartCAD's record of the run, for 'pc qual sim export'.
+
+    'world': the copy that was run ('run_world') - gravity, step, pace, and the
+    systems and sensors a run adds to read joints and loads - with every file it
+    names beside it by a relative '<uri>' (the meshes, wherever the export put
+    them) and the sidecar of PartCAD's names; so it opens in Gazebo as it ran.
+    'log': what the server wrote. Each listed where it is - the run's directory
+    is the record - and a file reached through a link is not kept, and is said.
+    """
+    base = os.path.dirname(os.path.abspath(run_file))
+
+    def keep_one(kind, path):
+        relative = os.path.relpath(path, base)
+        here = base
+        for part in relative.split(os.sep)[:-1]:
+            here = os.path.join(here, part)
+            if os.path.islink(here):
+                note(warnings, "'%s' is not kept for 'pc qual sim export': %s is a link" % (relative, here))
+                return
+        if os.path.islink(path):
+            note(warnings, "'%s' is not kept for 'pc qual sim export': it is a link" % relative)
+            return
+        if os.path.isfile(path):
+            try:
+                kept.keep(kind, path)
+            except (OSError, ValueError) as e:
+                note(warnings, "'%s' is not kept for 'pc qual sim export': %s" % (relative, e))
+
+    keep_one("world", run_file)
+    try:
+        for uri in ElementTree.parse(run_file).getroot().iter("uri"):
+            text = (uri.text or "").strip()
+            if not text or "://" in text or os.path.isabs(text):
+                continue
+            relative = os.path.normpath(text)
+            if relative.startswith(os.pardir):
+                continue
+            keep_one("world", os.path.join(base, relative))
+    except (OSError, ElementTree.ParseError):
+        pass
+    try:
+        import naming
+
+        sidecar = naming.sidecar_path(scene_file)
+    except (ImportError, AttributeError):
+        sidecar = None
+    if sidecar and os.path.lexists(sidecar):
+        keep_one("world", sidecar)
+    if log_file and os.path.lexists(log_file):
+        keep_one("log", log_file)
+    kept.write()
+    return sorted(kept.kept)
+
+
+def feed_frame(producer, reading, streams, names):
+    """Write the frame due at this pose message, if one is: where every body is, and the joints where they were then.
+
+    The joint states are those of the message's own instant, as a reading's
+    are ('fill'), without waiting for a stream that has not got there yet - a
+    frame is written as its message arrives; such a frame says no joints. What
+    'fill' would warn of is the run's own readings' to say, once - they read the
+    same streams - and a frame adds nothing to it.
+    """
+    if producer is None or not producer.due(reading["time"]):
+        return
+    joints = None
+    if streams:
+        aligned = {"time": reading["time"], "bodies": dict(reading["bodies"]), "joints": {}}
+        if fill(aligned, streams, [], 0.0, names):
+            joints = {}
+            for name, state in aligned["joints"].items():
+                # A joint's position in PartCAD's terms ('kinematics.reading'):
+                # a number, or one per parameter of a joint that has several.
+                position = state.get("pos") if isinstance(state, dict) else None
+                if isinstance(position, dict):
+                    position = [position[key] for key in sorted(position)]
+                if position is not None:
+                    joints[name] = position
+    bodies = {name: {"pos": pose["pos"], "quat": pose["quat"]} for name, pose in reading["bodies"].items()}
+    producer.frame(reading["time"], bodies, joints or None)
+
+
 def process(path, request):
     """Run the world 'request["scene_file"]' names in Gazebo and say where everything was before and after.
 
@@ -2743,16 +2939,34 @@ def process(path, request):
     configured = server_config(run_env, server, warnings)
     if configured is not None:
         run_env[SERVER_CONFIG] = configured
-    # Before the server is started, because they are written into the file
-    # the server loads: see 'world_gravity' and 'world_physics'.
-    gravity = world_gravity(scene_file, request.get("gravity"))
     timestep = request.get("timestep")
     if timestep is not None and positive(timestep) is None:
         raise ValueError("'timestep' is Gazebo's integration step, in seconds and more than nought; got %r" % timestep)
-    step = world_physics(scene_file, None if timestep is None else float(timestep))
-    factor = pace(samples, duration, step)
-    if factor is not None:
-        world_physics(scene_file, real_time_factor=factor)
+    # What PartCAD keeps of the run, if it asked for a record: the world as it
+    # ran and the server's log ('keep').
+    kept = record_of(request)
+    # The world that runs is a copy of the one exported, which stays as the
+    # exporter wrote it ('run_world'); everything a run writes into a world
+    # goes into the copy, before the server is started, because it is what the
+    # server loads: see 'world_gravity' and 'world_physics'.
+    world_file = run_world(scene_file, kept is not None)
+    # The poses PartCAD would like, frame by frame, as each message arrives -
+    # and as many pose messages a simulated second as it has frames to take:
+    # the pace 'samples' gets is extended to the feed ('pace').
+    producer = feed_producer(request)
+    wanted = samples
+    if producer is not None:
+        wanted = max(samples, int(math.ceil(producer.rate * duration)))
+    try:
+        gravity = world_gravity(world_file, request.get("gravity"))
+        step = world_physics(world_file, None if timestep is None else float(timestep))
+        factor = pace(wanted, duration, step)
+        if factor is not None:
+            world_physics(world_file, real_time_factor=factor)
+    except BaseException:
+        if kept is None:
+            _remove(world_file)
+        raise
     if samples and duration / (samples + 1) < step:
         note(
             warnings,
@@ -2774,7 +2988,9 @@ def process(path, request):
     # the snapshots: where everything was at each frame's instant.
     film = Film(request["video"], duration) if request.get("video") else None
     streams = []
-    run_file = scene_file
+    run_file = world_file
+    log_file = None
+    said = None
     try:
 
         def subscribe(on=topic):
@@ -2801,7 +3017,11 @@ def process(path, request):
         # that can fail lies between the two and leaves it behind.
         # Every step, which SDFormat spells as a rate of nought; see
         # 'EVERY_STEP'.
-        run_file, joint_models = prepare_world(scene_file, warnings, names, EVERY_STEP if loads else None)
+        run_file, joint_models = prepare_world(world_file, warnings, names, EVERY_STEP if loads else None)
+        if kept is not None and run_file != world_file:
+            # Kept under its stable name: what the server runs is what is kept.
+            os.replace(run_file, world_file)
+            run_file = world_file
         command.append(run_file)
         # Each body's mass and centre of mass, out of the world, for its weight.
         inertials = link_inertials(scene_file) if loads else {}
@@ -2834,8 +3054,18 @@ def process(path, request):
 
         simulator = programs.start(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=run_env)
         # Read as it comes, so that a server with a lot to say never blocks on
-        # a full pipe, and kept, so that a server that dies is quoted.
-        said = Lines(simulator.stderr)
+        # a full pipe, and kept, so that a server that dies is quoted - and,
+        # for PartCAD's record, written whole beside the world it ran.
+        log = None
+        if kept is not None:
+            stem = os.path.splitext(os.path.basename(scene_file))[0]
+            log_file = os.path.join(os.path.dirname(os.path.abspath(world_file)), "%s.server.log" % stem)
+            try:
+                log = open(log_file, "w", encoding="utf-8")
+            except OSError as e:
+                note(warnings, "the server's log is not kept: %s" % e)
+                log_file = None
+        said = Lines(simulator.stderr, log=log)
 
         def patience():
             """How long a joint reading may wait: not past the deadline, and not at all for a dead server."""
@@ -3008,6 +3238,16 @@ def process(path, request):
                         )
                 before = reading
                 first = message
+                if producer is not None:
+                    # Said once, before the first frame: what the feed names,
+                    # what the exporter added, and what this run is.
+                    producer.manifest(
+                        sorted(reading["bodies"]),
+                        added_to_world(run_file),
+                        timestep=step,
+                        gravity=gravity,
+                        duration=duration,
+                    )
                 running, answer = unpause(server, world, run_env, min(10.0, max(1.0, deadline.remaining())))
                 asked = 1
                 while not running and UNANSWERED in (answer or "") and asked < UNPAUSE_ATTEMPTS:
@@ -3028,6 +3268,9 @@ def process(path, request):
                     )
             after = reading
             last = message
+            # Each pose message as it arrives, a frame where one is due -
+            # whether or not a video was asked for.
+            feed_frame(producer, reading, streams, names)
             if film is not None:
                 film.watch(reading["time"], message)
             for stream in streams:
@@ -3062,11 +3305,13 @@ def process(path, request):
             )
     finally:
         programs.stop()
-        if run_file != scene_file:
-            try:
-                os.remove(run_file)
-            except OSError:
-                pass
+        if kept is None:
+            # Nothing of it is kept: the copies go, the exported world stays.
+            for copy in {run_file, world_file}:
+                _remove(copy)
+        elif said is not None and said.thread is not None:
+            # The log is whole once the server's stream has ended.
+            said.thread.join(5.0)
 
     result = {
         "success": True,
@@ -3101,9 +3346,21 @@ def process(path, request):
         recorded = film.record(path, scene_file, deadline.at, warnings)
         if recorded:
             result["video"] = recorded
+    if kept is not None:
+        # What the run read and what its server said, for 'pc qual sim export'.
+        keep(kept, run_file, log_file, scene_file, warnings)
+    if producer is not None and producer.problem:
+        note(warnings, producer.problem)
     if warnings:
         result["warnings"] = warnings
     return result
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 # What Harmonic's 'gz service' prints when nothing answered the call -- exiting

@@ -147,6 +147,11 @@ if args[:1] == ["sim"] and "--versions" in args:
     sys.exit(0)
 remember(os.getpid())
 if args[:1] == ["sim"]:
+    # The world it was handed, as it was when it was started: what a run wrote
+    # into it, which the run removes afterwards unless a record keeps it.
+    import shutil
+
+    shutil.copyfile(args[-1], os.path.join(os.environ["FAKE_GZ_WORLDS"], "%%d.world" %% os.getpid()))
     if mode == "die":
         sys.stderr.write("[Err] [Server.cc:123] Unable to find or download file\n")
         sys.exit(3)
@@ -157,6 +162,10 @@ if args[:1] == ["sim"]:
             "\x1b[1;31m[Err] [ServerConfig.cc:824] \x1b[0m\x1b[1;31m"
             "No <server_config> element found when parsing plugins\x1b[0m\n"
         )
+        sys.stderr.flush()
+    if mode == "chatty":
+        # What a server that runs has to say, in its colours.
+        sys.stderr.write("\x1b[1;32m[Msg] Serving world [w]\x1b[0m\n[Msg] Loaded level [3D]\n")
         sys.stderr.flush()
     # A server of its own, as 'gz sim' may start one.
     remember(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"]).pid)
@@ -215,7 +224,7 @@ elif args[:1] == ["topic"]:
             time.sleep(600)
         mode = "ok"
     if topic.endswith("/pose/info"):
-        if mode in ("ok", "stuck", "timeout", "timeout-once", "late-joints"):
+        if mode in ("ok", "chatty", "stuck", "timeout", "timeout-once", "late-joints"):
             for step in range(41):
                 pose(step * 0.025, 1.0 - step * 0.01)
                 time.sleep(0.005)
@@ -263,8 +272,11 @@ def gazebo(tmp_path, monkeypatch):
     binary.chmod(0o755)
     pids = tmp_path / "pids"
     pids.mkdir()
+    worlds = tmp_path / "worlds"
+    worlds.mkdir()
     monkeypatch.setenv("PC_GZ", str(binary))
     monkeypatch.setenv("FAKE_GZ_PIDS", str(pids))
+    monkeypatch.setenv("FAKE_GZ_WORLDS", str(worlds))
     monkeypatch.setenv("FAKE_GZ_STATE", str(tmp_path / "subscribed"))
     monkeypatch.delenv("GZ_PARTITION", raising=False)
     monkeypatch.delenv("IGN_PARTITION", raising=False)
@@ -273,6 +285,7 @@ def gazebo(tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_GZ_MODE", mode)
 
     behave.pids = pids
+    behave.worlds = worlds
     return behave
 
 
@@ -647,6 +660,13 @@ def test_in_gazebo_a_world_the_server_refuses_fails_at_once_quoting_the_server(r
     assert "\x1b[" not in message
 
 
+def _ran(gazebo, tmp_path):
+    """The world the server was started with, as the fake kept it; the world exported is left as it was written."""
+    assert (tmp_path / "run" / "scene.world").read_text(encoding="utf-8") == WORLD
+    (started,) = {(gazebo.worlds / name).read_bytes() for name in os.listdir(gazebo.worlds)}
+    return ElementTree.fromstring(started)
+
+
 def _invocations(gazebo, transport=False):
     """What every program the fake was run as was asked to do, as its arguments.
 
@@ -737,7 +757,7 @@ def test_a_timestep_is_written_into_the_world_as_its_step_and_not_passed_as_an_u
     result, error, _ = run(tmp_path, timestep=0.0005)
 
     assert error is None
-    physics = ElementTree.parse(str(tmp_path / "run" / "scene.world")).getroot().find("world/physics")
+    physics = _ran(gazebo, tmp_path).find("world/physics")
     assert float(physics.findtext("max_step_size")) == 0.0005
     servers = [args for args in _invocations(gazebo) if args[:1] == ["sim"]]
     assert servers and all("-z" not in args for args in servers)
@@ -751,7 +771,7 @@ def test_samples_are_paced_for_and_what_did_not_come_back_is_counted(gazebo, tmp
     result, error, _ = run(tmp_path, samples=100)
 
     assert error is None
-    physics = ElementTree.parse(str(tmp_path / "run" / "scene.world")).getroot().find("world/physics")
+    physics = _ran(gazebo, tmp_path).find("world/physics")
     assert float(physics.findtext("real_time_factor")) == pytest.approx(sim.pace(100, 0.5, 0.001))
     # The fake publishes every 25 ms whatever it is told: 20 instants of the
     # 100, each at most once.

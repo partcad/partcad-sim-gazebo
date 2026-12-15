@@ -348,6 +348,26 @@ simulation:
     # this script is started, so this is what decides which exporter runs rather
     # than anything the script says at runtime.
     format: world
+    # What the run hands over for PartCAD to draw it with: where every body is,
+    # and each joint, frame by frame, written as each pose message arrives
+    # ('feed_producer'). A PartCAD that reads this asks for that instead of
+    # pictures, and draws the run itself, from any viewpoint and at any size,
+    # afterwards; one from before it asks for the pictures and the video, which
+    # this plugin still draws.
+    feed: poses
+    # What a run keeps, by type, for 'pc qual sim export -t <type>' ('keep'):
+    # the world Gazebo ran - the copy the run writes its gravity, step and pace
+    # into, with what reads the joints and the loads, under a stable name - and
+    # what the server said while it ran. The world PartCAD exported is left as
+    # the exporter wrote it.
+    keeps:
+      world:
+        desc: >-
+          The world Gazebo was started with - the run's copy, with its gravity, step and pace and the systems
+          and sensors that read the joints and the loads - the meshes it refers to, and the sidecar of PartCAD's
+          names
+      log:
+        desc: What Gazebo's server wrote while it ran
     # How that export is asked for. A scene states where things are, so the
     # exporter writes every model '<static>true</static>' by default -- and a
     # simulation of a world whose free bodies cannot move has nothing to
@@ -375,12 +395,18 @@ simulation:
     # stack, which is Gazebo Harmonic, built the way OSRF builds
     # `osrf/ros:jazzy-simulation` -- `ros:jazzy-ros-base` and the
     # `ros-jazzy-simulation` packages -- because OSRF publishes that image for
-    # amd64 alone. This one is published for linux/amd64 and linux/arm64,
-    # 'latest' a manifest list of both, so that a machine of either starts it.
+    # amd64 alone. This one is published for linux/amd64 and linux/arm64, a
+    # manifest list of both, so that a machine of either starts it.
     # ROS installs Gazebo off PATH, so this script finds it through ROS's setup
     # script (see 'ros_environment'). Jazzy is the long-term support release,
     # and pairs with Harmonic.
-    dockerImage: ghcr.io/partcad/partcad-sim-gazebo:latest
+    #
+    # Pinned, by the digest of that manifest list: what 'latest' named when this
+    # revision of the package was written. 'latest' was whatever was published
+    # last, so the same revision of this package ran in another Gazebo the day
+    # the image was rebuilt, and nothing in the package said so. A new image is a
+    # new digest here, written down with the change that needs it.
+    dockerImage: ghcr.io/partcad/partcad-sim-gazebo@sha256:06588dd1471cdef499d1caf7ffd70431d8f9c70df936eacf73d2289ea06393d2
     # The Python that image carries: Ubuntu Noble's python3, 3.12. A package
     # that states none is given PartCAD's default, 3.11, and the environment is
     # built with the image's own interpreter -- so under 'useDockerRemote',

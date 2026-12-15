@@ -69,8 +69,9 @@ jobs:
       - name: Run the tests
         run: pytest -v
 
-  # The real-Gazebo half, in the image PartCAD runs a simulation in, on what is
-  # published as `latest` -- the image every simulation pulls. A change to the
+  # The real-Gazebo half, in the image PartCAD runs a simulation in: the one
+  # `dockerImage` in `partcad.yaml` pins by its digest, which is the image every
+  # simulation of this revision pulls. A change to the
   # image itself is tested on the image it builds, by `image.yml`, with the same
   # script. amd64 alone: `image.yml` runs this on arm64 as well, whenever the
   # image changes or is rebuilt.
@@ -82,7 +83,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Pull the image
-        run: docker pull ghcr.io/partcad/partcad-sim-gazebo:latest
+        id: image
+        run: |
+          set -e
+          image=$(grep -oE 'ghcr\.io/partcad/partcad-sim-gazebo@sha256:[0-9a-f]{64}' partcad.yaml | head -n 1)
+          test -n "$image"
+          echo "ref=$image" >> "$GITHUB_OUTPUT"
+          docker pull "$image"
 
       - name: Run the tests in it
-        run: container/test.sh ghcr.io/partcad/partcad-sim-gazebo:latest
+        run: container/test.sh "${{ steps.image.outputs.ref }}"
