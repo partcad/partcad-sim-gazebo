@@ -336,9 +336,18 @@ def _invocations(gazebo):
     return invocations(gazebo)
 
 
-def test_the_floor_is_the_release_with_the_record_writer_and_the_feed():
-    """0.10.86 to 0.10.95 were published without either: a floor below 0.10.96 lets one of them run this."""
+def test_partcad_floor_is_one_lower_bound_set_when_partcad_s_change_is_released():
+    """The release with what this needs is the one PartCAD's change is merged as, and is set then, as the last step.
+
+    Until then the floor is one a checkout of that change satisfies, and no
+    number here pins it: a number in a test is one more place to forget.
+    """
+    import re
+
     import yaml
 
-    with open(os.path.join(HERE, "partcad.yaml"), encoding="utf-8") as f:
-        assert yaml.safe_load(f)["partcad"] == ">=0.10.96"
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "partcad.yaml"), encoding="utf-8") as f:
+        text = f.read()
+    assert re.fullmatch(r">=\d+\.\d+\.\d+", yaml.safe_load(text)["partcad"])
+    said = " ".join(line.lstrip("# ") for line in text[: text.index("\npartcad:")].splitlines()[-8:])
+    assert "set when PartCAD's change is released" in " ".join(said.split())

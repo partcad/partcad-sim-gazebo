@@ -533,8 +533,8 @@ So the `world` opens in Gazebo as it ran. A file reached through a link is not
 kept, and the run says so in a warning. `keeps:` on the `simulation:`
 declaration says the same, so any other type is refused before anything runs.
 It takes a PartCAD whose sandbox has the record writer: this package's
-`partcad:` floor, 0.10.96. One from before keeps nothing, and the copy goes as it
-would with no record.
+`partcad:` floor, the release PartCAD's change is merged as. One from before
+keeps nothing, and the copy goes as it would with no record.
 
 ## Where Gazebo comes from
 
