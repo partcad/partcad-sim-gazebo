@@ -164,8 +164,11 @@ if args[:1] == ["sim"]:
         )
         sys.stderr.flush()
     if mode == "chatty":
-        # What a server that runs has to say, in its colours.
-        sys.stderr.write("\x1b[1;32m[Msg] Serving world [w]\x1b[0m\n[Msg] Loaded level [3D]\n")
+        # What a server that runs has to say, in its colours: its messages on
+        # standard output, as Gazebo writes them, and a warning on standard error.
+        sys.stdout.write("\x1b[1;32m[Msg] Serving world [w]\x1b[0m\n[Msg] Loaded level [3D]\n")
+        sys.stdout.flush()
+        sys.stderr.write("[Wrn] [Physics] a warning\n")
         sys.stderr.flush()
     # A server of its own, as 'gz sim' may start one.
     remember(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"]).pid)

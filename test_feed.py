@@ -223,7 +223,9 @@ def test_a_record_keeps_the_world_that_ran_under_a_stable_name_and_the_server_s_
     assert all(args[args.index("-v") + 1] == "3" for args in servers)
     # What the server said, whole, without its colours.
     log = (run_dir / "scene.server.log").read_text(encoding="utf-8")
-    assert log == "[Msg] Serving world [w]\n[Msg] Loaded level [3D]\n"
+    # Both of its streams, each line whole; which came first is the server's.
+    assert sorted(log.splitlines()) == ["[Msg] Loaded level [3D]", "[Msg] Serving world [w]", "[Wrn] [Physics] a warning"]
+    assert log.index("[Msg] Serving world") < log.index("[Msg] Loaded level")
     manifest = record.read(str(run_dir))
     assert manifest["kept"] == {"world": ["scene.run.world"], "log": ["scene.server.log"]}
 

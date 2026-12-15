@@ -522,7 +522,7 @@ the directory the world was exported into (`keep`):
 | type | what it is |
 | --- | --- |
 | `world` | `<world>.run.world`, the world as it ran; every file it names beside it by a relative `<uri>` (the meshes); and the sidecar of PartCAD's names (`<world>.names.json`) |
-| `log` | `<world>.server.log`, everything Gazebo's server wrote, without its colours: its messages as well as its errors, since a run that keeps its log starts the server at `-v 3` (one that keeps none, at `-v 1`) |
+| `log` | `<world>.server.log`, everything Gazebo's server wrote, without its colours: its messages (which Gazebo writes on standard output) as well as its errors (on standard error), since a run that keeps its log starts the server at `-v 3` (one that keeps none, at `-v 1`) |
 
 ```shell
 pc qual sim export -t world :warehouse     # warehouse.<simulation>.world/: the world that ran, its meshes, its names

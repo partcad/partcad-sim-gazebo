@@ -735,6 +735,28 @@ def _signal_group(process, sig):
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
+class SharedLog:
+    """One log file several streams write lines into, each line whole; closed when the last of them has ended."""
+
+    def __init__(self, path, writers=1):
+        self._file = open(path, "w", encoding="utf-8")
+        self._lock = threading.Lock()
+        self._open = writers
+
+    def write(self, text):
+        with self._lock:
+            if self._file is not None:
+                self._file.write(text)
+                self._file.flush()
+
+    def close(self):
+        with self._lock:
+            self._open -= 1
+            if self._open <= 0 and self._file is not None:
+                self._file.close()
+                self._file = None
+
+
 class Lines:
     """The end of what a program writes on a stream, read on a thread so the program never blocks on it."""
 
@@ -2998,6 +3020,7 @@ def process(path, request):
     streams = []
     run_file = world_file
     log_file = None
+    messages = None
     try:
 
         def subscribe(on=topic):
@@ -3059,20 +3082,29 @@ def process(path, request):
             stream for stream in streams if not isinstance(stream.model, Wrench) and not stream.model.links
         ]
 
-        simulator = programs.start(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=run_env)
-        # Read as it comes, so that a server with a lot to say never blocks on
-        # a full pipe, and kept, so that a server that dies is quoted - and,
-        # for PartCAD's record, written whole beside the world it ran.
+        # For PartCAD's record, what the server says is written whole beside
+        # the world it ran: its errors, on standard error, and its messages,
+        # which Gazebo writes on standard output ('KEPT_VERBOSITY').
         log = None
         if kept is not None:
             stem = os.path.splitext(os.path.basename(scene_file))[0]
             log_file = os.path.join(os.path.dirname(os.path.abspath(world_file)), "%s.server.log" % stem)
             try:
-                log = open(log_file, "w", encoding="utf-8")
+                log = SharedLog(log_file, writers=2)
             except OSError as e:
                 note(warnings, "the server's log is not kept: %s" % e)
                 log_file = None
+        simulator = programs.start(
+            command,
+            stdout=subprocess.PIPE if log is not None else subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=run_env,
+        )
+        # Read as it comes, so that a server with a lot to say never blocks on
+        # a full pipe, and kept, so that a server that dies is quoted.
         said = Lines(simulator.stderr, log=log)
+        messages = Lines(simulator.stdout, keep=1, watch=(), log=log) if log is not None else None
 
         def patience():
             """How long a joint reading may wait: not past the deadline, and not at all for a dead server."""
@@ -3316,9 +3348,11 @@ def process(path, request):
             # Nothing of it is kept: the copies go, the exported world stays.
             for copy in {run_file, world_file}:
                 _remove(copy)
-        elif said.thread is not None:
-            # The log is whole once the server's stream has ended.
-            said.thread.join(5.0)
+        else:
+            # The log is whole once the server's streams have ended.
+            for stream in (said, messages):
+                if stream is not None and stream.thread is not None:
+                    stream.thread.join(5.0)
 
     result = {
         "success": True,
