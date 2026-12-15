@@ -334,3 +334,11 @@ def _invocations(gazebo):
     from test_safety import _invocations as invocations
 
     return invocations(gazebo)
+
+
+def test_the_floor_is_the_release_with_the_record_writer_and_the_feed():
+    """0.10.86 to 0.10.95 were published without either: a floor below 0.10.96 lets one of them run this."""
+    import yaml
+
+    with open(os.path.join(HERE, "partcad.yaml"), encoding="utf-8") as f:
+        assert yaml.safe_load(f)["partcad"] == ">=0.10.96"
