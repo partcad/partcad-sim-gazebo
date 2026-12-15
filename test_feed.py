@@ -194,8 +194,10 @@ def test_the_world_exported_is_left_as_written_and_no_copy_outlives_a_run_with_n
     assert error is None
     assert (tmp_path / "run" / "scene.world").read_text(encoding="utf-8") == EXPORTED
     assert sorted(os.listdir(tmp_path / "run")) == ["scene.world"]
-    # The server was handed the copy, not the world exported.
+    # The server was handed the copy, not the world exported, and asked for its
+    # errors alone: nothing it says is kept.
     servers = [args for args in _invocations(gazebo) if args[:1] == ["sim"]]
+    assert all(args[args.index("-v") + 1] == "1" for args in servers)
     assert servers and all(args[-1] != str(tmp_path / "run" / "scene.world") for args in servers)
     assert all(os.path.basename(args[-1]).startswith("scene.run.") for args in servers)
 
@@ -216,6 +218,9 @@ def test_a_record_keeps_the_world_that_ran_under_a_stable_name_and_the_server_s_
     assert [float(v) for v in ran.findtext("gravity").split()] == pytest.approx([0, 0, -1.62])
     servers = [args for args in _invocations(gazebo) if args[:1] == ["sim"]]
     assert servers and all(args[-1] == str(run_dir / "scene.run.world") for args in servers)
+    # Asked for its messages, not its errors alone: a log of a run that went
+    # well has nothing in it otherwise.
+    assert all(args[args.index("-v") + 1] == "3" for args in servers)
     # What the server said, whole, without its colours.
     log = (run_dir / "scene.server.log").read_text(encoding="utf-8")
     assert log == "[Msg] Serving world [w]\n[Msg] Loaded level [3D]\n"

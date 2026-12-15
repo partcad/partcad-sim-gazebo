@@ -2712,6 +2712,12 @@ def fill(reading, streams, warnings, patience=PATIENCE, names=AS_WRITTEN, late=N
     return in_step
 
 
+# How much the server says in a run whose log is kept: Gazebo's messages
+# ('-v 3'), and not its debugging ('-v 4'). A run that keeps none is told to say
+# its errors alone, which is all a failure is quoted with.
+KEPT_VERBOSITY = 3
+
+
 def record_of(request):
     """PartCAD's record of the run ('record'), to keep what it ran for 'pc qual sim export'; None where it asked for none."""
     try:
@@ -2974,8 +2980,10 @@ def process(path, request):
             % (samples, duration, step, int(duration / step)),
         )
 
-    # Paused: 'unpause' sets it running once 'before' is read, at t = 0.
-    command = [server] + list(server_args) + ["-s", "-v", "1"]
+    # Paused: 'unpause' sets it running once 'before' is read, at t = 0. Its
+    # errors only, unless the run keeps what the server said ('keep'): then its
+    # messages too, which is what a log of a run that went well has in it.
+    command = [server] + list(server_args) + ["-s", "-v", "1" if kept is None else str(KEPT_VERBOSITY)]
 
     programs = Programs()
     simulator = None
@@ -2990,7 +2998,6 @@ def process(path, request):
     streams = []
     run_file = world_file
     log_file = None
-    said = None
     try:
 
         def subscribe(on=topic):
@@ -3309,7 +3316,7 @@ def process(path, request):
             # Nothing of it is kept: the copies go, the exported world stays.
             for copy in {run_file, world_file}:
                 _remove(copy)
-        elif said is not None and said.thread is not None:
+        elif said.thread is not None:
             # The log is whole once the server's stream has ended.
             said.thread.join(5.0)
 
