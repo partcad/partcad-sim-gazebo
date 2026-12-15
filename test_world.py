@@ -547,7 +547,7 @@ def test_import_scene_refuses_to_overwrite_an_existing_scene(world_scene):
     from partcad.actions.scene import import_scene_action
 
     project, _scene = world_scene
-    with pytest.raises(ValueError, match="already has a scene named 'warehouse'"):
+    with pytest.raises(ValueError, match="already declares the scene 'warehouse'"):
         import_scene_action(project, "sim-gazebo:world", os.path.join(project.config_dir, "warehouse.world"), {})
 
 
