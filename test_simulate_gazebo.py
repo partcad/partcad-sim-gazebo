@@ -367,3 +367,16 @@ def test_a_run_is_slowed_only_as_far_as_its_samples_need():
     # More than one a step is one a step.
     assert sim.pace(5999, 0.6, 0.001) == pytest.approx(0.8 * 0.001 * 60.0)
     assert sim.pace(999, 0.5, 0.0005) == pytest.approx(0.8 * 0.0005 * 60.0)
+
+
+def test_asked_what_it_can_do_it_says_friction_per_face_without_looking_for_gazebo(monkeypatch):
+    """PartCAD's 'caps' request (see 'wrapper_simulate' in PartCAD) is not a run."""
+
+    def no_gazebo():
+        raise AssertionError("looked for Gazebo to say what this plugin can do")
+
+    monkeypatch.setattr(sim, "locate_gazebo", no_gazebo)
+
+    answer = sim.process(None, {"api": "caps", "timeout": 60.0})
+
+    assert answer == {"success": True, "caps": {"friction": ["part", "face", "direction"]}}

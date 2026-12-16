@@ -136,32 +136,6 @@ docs:
     assembly shows the joint, its bounds and the rest shift with it, and a run
     adds the start back. A bound a joint leaves open is left out.
 
-    ### Gazebo itself is not a Python package
-
-    Which is the one way this differs from
-    [partcad-sim-mujoco](https://github.com/partcad/partcad-sim-mujoco), where
-    `pip install mujoco` is the whole of it. There is no wheel that carries a
-    Gazebo, so the simulation runs it the same two ways
-    `pc ide open --with gazebo` does: the `gz` on this machine if there is one,
-    and otherwise the official image, which `dockerImage` below names and
-    PartCAD's `docker` sandbox is built from.
-
-    Reading and writing a world are not like that at all. They are XML and
-    arithmetic, no Gazebo is involved, and they run in an ordinary sandbox.
-
-    ### Gravity, and the fluid a scene is filled with
-
-    A scene's `gravity:` (m/s^2) is the world's `<gravity>`; a scene that
-    states none gets none, and Gazebo's own `[0, 0, -9.8]`. A run's gravity is,
-    in order: `params: {gravity: ...}` on the `qual: sim:` entry, the scene's,
-    then SDFormat's -- neither the export nor the simulation below states a
-    default, because one would beat every scene.
-
-    A scene's `medium:` -- the fluid it is filled with -- is **not** modelled
-    here, and the export warns rather than pretending. Gazebo's buoyancy system
-    ignores a mesh's `<scale>` on Harmonic, which would buoy PartCAD's
-    millimetre meshes by 10^9 times their volume, and naming any system in a
-    world drops all of Gazebo's defaults. The MuJoCo plugin models a fluid.
   usage: |
     Import this package and name it from the sections that use it:
 
@@ -197,6 +171,44 @@ docs:
     pc export -t sim-gazebo:world -S warehouse   # write the scene back out
     pc ide open --with gazebo warehouse.world   # and look at it
     ```
+
+    ### Gazebo itself is not a Python package
+
+    Which is the one way this differs from
+    [partcad-sim-mujoco](https://github.com/partcad/partcad-sim-mujoco), where
+    `pip install mujoco` is the whole of it. There is no wheel that carries a
+    Gazebo, so the simulation runs it the same two ways
+    `pc ide open --with gazebo` does: the `gz` on this machine if there is one,
+    and otherwise the official image, which `dockerImage` below names and
+    PartCAD's `docker` sandbox is built from.
+
+    Reading and writing a world are not like that at all. They are XML and
+    arithmetic, no Gazebo is involved, and they run in an ordinary sandbox.
+
+    ### Gravity, and the fluid a scene is filled with
+
+    A scene's `gravity:` (m/s^2) is the world's `<gravity>`; a scene that
+    states none gets none, and Gazebo's own `[0, 0, -9.8]`. A run's gravity is,
+    in order: `params: {gravity: ...}` on the `qual: sim:` entry, the scene's,
+    then SDFormat's -- neither the export nor the simulation below states a
+    default, because one would beat every scene.
+
+    A scene's `medium:` -- the fluid it is filled with -- is **not** modelled
+    here, and the export warns rather than pretending. Gazebo's buoyancy system
+    ignores a mesh's `<scale>` on Harmonic, which would buoy PartCAD's
+    millimetre meshes by 10^9 times their volume, and naming any system in a
+    world drops all of Gazebo's defaults. The MuJoCo plugin models a fluid.
+
+    ### Friction, face by face
+
+    A material lists how it grips in each finish, along the surface's lay and
+    across it, and a finish says where its lay runs on a face. A part whose
+    faces are finished one by one -- lumber, planed along its length and
+    crosscut at its ends -- grips with each face's own figures here, because
+    Gazebo's DART gives every `<collision>` its own `<mu>`, `<mu2>` and
+    `<fdir1>`: the simulation says so when PartCAD asks what it can do, and
+    the world writes a `<collision>` per surface. A contact takes the lesser
+    of the two sides'.
 
 export:
   world:
@@ -355,6 +367,15 @@ simulation:
     # because the plugin is what knows it. For the same reason it asks for the
     # bodies of a mechanism to collide with each other, which SDFormat says they
     # do not.
+    #
+    # Not here: whether a part is handed a friction per face. That is what
+    # this plugin says it can do when PartCAD asks (its 'caps' api, answered by
+    # 'CAPS' in simulate_gazebo.py) -- friction applied face by face and along
+    # a direction, which Gazebo's DART does for every '<collision>' -- and
+    # PartCAD then has the exporter above write a collision per surface, with
+    # its '<mu>', '<mu2>' and '<fdir1>', for a part whose faces grip
+    # differently. A PartCAD that does not ask hands one friction per part, as
+    # it always did.
     formatOptions:
       static: false
       self_collide: true

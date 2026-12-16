@@ -30,6 +30,7 @@ docker run --rm -v "$PWD:/w:ro" -w /w -e PYTHONDONTWRITEBYTECODE=1 --entrypoint 
   python3 -m venv /tmp/v
   /tmp/v/bin/pip install -q --upgrade pip
   /tmp/v/bin/pip install -q pytest pyyaml numpy "imageio-ffmpeg>=0.5,<1" \
+    "cadquery-ocp-novtk==7.9.3.1.1" \
     "partcad @ git+https://github.com/partcad/partcad@devel"
   # A stack of every thread of a test still running after five minutes, which
   # none of these comes near: a run that hangs says where.

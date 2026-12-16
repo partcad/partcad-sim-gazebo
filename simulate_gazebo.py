@@ -44,6 +44,15 @@ the whole run beside them, from the same viewpoint: a frame every 1/25 s of
 simulated time, each one drawn the same way from the pose message of its
 instant once the run is over; see 'Film'.
 
+**What it can do.** PartCAD asks a plugin what it can do before it writes the
+world for it -- a request saying ``"api": "caps"`` (see 'wrapper_simulate' in
+PartCAD), which this answers without looking for Gazebo at all; see 'CAPS'.
+What it says is that friction is applied face by face and along a direction:
+Gazebo Harmonic's DART gives every ``<collision>`` its own ``<mu>``, ``<mu2>``
+and ``<fdir1>``, so PartCAD hands a part whose faces grip differently a
+friction per face, along and across each face's lay, and the exporter writes a
+collision per surface ('collision_groups' in 'export_world.py').
+
 **Why the clock is read out of the messages.** Gazebo runs at a real-time
 factor of about one, so waiting ten wall-clock seconds is *nearly* ten seconds of
 simulation -- and "nearly" is not something a validation should depend on. Every
@@ -2698,6 +2707,31 @@ def fill(reading, streams, warnings, patience=PATIENCE, names=AS_WRITTEN, late=N
     return in_step
 
 
+# What this plugin can do, as it answers PartCAD's 'caps' request.
+#
+# 'friction': how finely friction is applied. Every engine applies one per part;
+# Gazebo Harmonic's DART applies one per collision element as well --
+# gz-physics hands each '<collision>' its own '<mu>' and '<mu2>' (DART 6.10 and
+# later, which every Harmonic is built with), and a contact takes the lesser of
+# the two sides' -- and this package's exporter writes a collision per surface
+# for a part PartCAD hands a friction per face. So 'face'. And it applies the
+# first coefficient along '<fdir1>', a direction in the collision's own frame
+# (DART turns it by the shape node's transform where no frame is named), and
+# the second across it: so 'direction', and every face comes with both figures
+# and the angle of its lay.
+CAPS = {"friction": ["part", "face", "direction"]}
+
+# The request key PartCAD names the api it asks under, and the one api beside a
+# run. Twins of 'API_KEY' and 'CAPS_API' in PartCAD's 'wrapper_simulate'.
+API_KEY = "api"
+CAPS_API = "caps"
+
+
+def caps_answer():
+    """The answer to PartCAD's 'caps' request: what this plugin can do."""
+    return {"success": True, "caps": {key: list(value) for key, value in CAPS.items()}}
+
+
 def process(path, request):
     """Run the world 'request["scene_file"]' names in Gazebo and say where everything was before and after.
 
@@ -2708,7 +2742,12 @@ def process(path, request):
     'loads' and the rest of the parameters 'partcad.yaml' lists. Returns the
     result PartCAD hands a validation; raises, saying what happened, for a
     run that could not be made.
+
+    A request for its capabilities (``"api": "caps"``) is not a run, and is
+    answered at once, with no Gazebo looked for: see 'CAPS'.
     """
+    if request.get(API_KEY) == CAPS_API:
+        return caps_answer()
     started = time.monotonic()
     (server, server_args, topic_command), environment = locate_gazebo()
     # What the server and every subscriber run in: this run's own partition.

@@ -65,6 +65,11 @@ jobs:
           # And the FFmpeg the video of a run is encoded with, as the
           # simulation's `pythonRequirements` asks the sandbox for it.
           python -m pip install "imageio-ffmpeg>=0.5,<1"
+          # The CAD kernel, for the tests of a friction per face, which build a
+          # box to hand the exporter faces in 'TopExp' order. The sandbox has
+          # it from build123d; the `partcad` wheel does not bring it. The
+          # version is PartCAD's pin ('sandbox_versions.CADQUERY_OCP_NOVTK').
+          python -m pip install "cadquery-ocp-novtk==7.9.3.1.1"
 
       - name: Run the tests
         run: pytest -v
