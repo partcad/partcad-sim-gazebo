@@ -555,8 +555,15 @@ def collision_groups(shape, frictions):
     and the face grips with its lower figure every way. None, so that the part
     is written whole with its one friction, when the count does not match the
     shape's faces (the shape is not the one PartCAD counted) or every face
-    grips alike. In the order each surface is first met, so that the file is
-    the same on every run.
+    grips alike every way. Every face gripping alike *along a lay* is one
+    surface, returned as such: the part's one friction is the lower figure,
+    and only a surface says the other and the way the lay runs. In the order
+    each surface is first met, so that the file is the same on every run.
+
+    Each surface is '(surface, faces, indices)': the figures, the faces as a
+    compound, and their 1-based indices, which say which faces they are
+    where the compound cannot -- two parts of one shape may well group its
+    faces differently.
     """
     if not isinstance(frictions, (list, tuple)) or not frictions:
         return None
@@ -571,6 +578,7 @@ def collision_groups(shape, frictions):
     if faces.Extent() != len(frictions):
         return None
     grouped = {}
+    indices = {}
     for index in range(1, faces.Extent() + 1):
         face = faces.FindKey(index)
         found = _surface_of(frictions[index - 1])
@@ -583,8 +591,11 @@ def collision_groups(shape, frictions):
             else:
                 found = (along, across, vector)
         grouped.setdefault(found, []).append(face)
+        indices.setdefault(found, []).append(index)
     if len(grouped) < 2:
-        return None
+        (only,) = grouped
+        if only is None or only[2] is None:
+            return None
     groups = []
     builder = BRep_Builder()
     for surface, members in grouped.items():
@@ -592,7 +603,7 @@ def collision_groups(shape, frictions):
         builder.MakeCompound(compound)
         for face in members:
             builder.Add(compound, face)
-        groups.append((surface, compound))
+        groups.append((surface, compound, tuple(indices[surface])))
     return groups
 
 
@@ -1228,7 +1239,7 @@ def write_link(model, plan, state):
         collisions = [(None, uri, physics)]
         if groups is not None:
             collisions = []
-            for number, (found, faces) in enumerate(groups):
+            for number, (found, faces, indices) in enumerate(groups):
                 surface = dict(physics)
                 for name in ("friction", "friction2", "frictionDirection"):
                     surface.pop(name, None)
@@ -1238,7 +1249,14 @@ def write_link(model, plan, state):
                     if vector is not None:
                         surface["friction2"] = across
                         surface["frictionDirection"] = list(vector)
-                face_uri = mesh_reference(faces, part.node, plan.name, state, part=("mu%d" % number, found))
+                # One surface is every face: the part's own mesh. Several are a
+                # mesh each, shared by the parts of one shape whose faces are
+                # grouped alike -- by which faces they are, not by the figures.
+                face_uri = (
+                    uri
+                    if len(groups) == 1
+                    else mesh_reference(faces, part.node, plan.name, state, part=("mu%d" % number, indices))
+                )
                 collisions.append((number, face_uri, surface))
         for kind, element_uri, surface, number in [("visual", uri, physics, None)] + [
             ("collision", element_uri, surface, number) for number, element_uri, surface in collisions

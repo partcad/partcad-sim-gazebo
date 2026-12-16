@@ -1082,8 +1082,10 @@ def test_the_faces_of_a_part_are_grouped_by_the_friction_partcad_hands_each():
 
     # A bare number, as the first PartCAD to hand a friction per face wrote one,
     # is that figure every way.
-    assert [surface for surface, _faces_of in groups] == [(0.23, 0.23, None), (0.17, 0.17, None)]
-    assert [_faces(faces) for _surface, faces in groups] == [2, 4]
+    assert [surface for surface, _faces_of, _indices in groups] == [(0.23, 0.23, None), (0.17, 0.17, None)]
+    assert [_faces(faces) for _surface, faces, _indices in groups] == [2, 4]
+    # Which faces each surface is, by their place in 'TopExp::MapShapes' order.
+    assert [indices for _surface, _faces_of, indices in groups] == [(1, 2), (3, 4, 5, 6)]
 
 
 @pytest.mark.parametrize(
@@ -1161,6 +1163,83 @@ def test_a_part_handed_one_friction_is_one_collision_as_it_always_was(tmp_path):
     assert collision.find("surface/friction/ode/mu").text == "0.3"
 
 
+def test_a_part_whose_faces_all_grip_alike_along_one_lay_is_one_collision_with_both_figures(tmp_path, monkeypatch):
+    """The part's one friction is the lower figure; only its surface says the other and the way the lay runs."""
+    import xml.etree.ElementTree as ElementTree
+
+    import export_world
+
+    # Every face's lay placed along +Y, as a grained plate's would be on its faces.
+    monkeypatch.setattr(export_world, "_lay_vector", lambda face, angle: (0.0, 1.0, 0.0))
+    grained = [[0.17, 0.2, 90.0]] * 6
+
+    groups = export_world.collision_groups(_box(), grained)
+
+    assert [(surface, indices) for surface, _faces_of, indices in groups] == [
+        ((0.17, 0.2, (0.0, 1.0, 0.0)), (1, 2, 3, 4, 5, 6))
+    ]
+
+    board = {"name": "//p:board", "label": "board", "kind": "part", "brep": b"BOARD", "shape": _box()}
+    root = {"name": "//p:bench", "label": "bench", "kind": "scene", "assembly": [board]}
+    properties = {"//p:board": {"physics": {"mass": 1.0, "friction": 0.17, export_world.FACE_FRICTION: grained}}}
+    path = tmp_path / "bench.world"
+
+    result = export_world.process(str(path), {"shape_tree": root, "wrapped": object(), "properties": properties})
+
+    assert result["success"], result
+    link = ElementTree.parse(str(path)).getroot().find("world/model[@name='board']/link")
+    (visual,) = link.findall("visual")
+    (collision,) = link.findall("collision")
+    assert collision.find("surface/friction/ode/mu").text == "0.17"
+    assert collision.find("surface/friction/ode/mu2").text == "0.2"
+    assert collision.find("surface/friction/ode/fdir1").text == "0.0 1.0 0.0"
+    # Every face is the part: its own mesh, the visual's, rather than a copy of it.
+    assert collision.find("geometry/mesh/uri").text == visual.find("geometry/mesh/uri").text
+    assert len(result["meshes"]) == 1
+
+
+def test_parts_of_one_shape_share_a_collision_mesh_only_where_their_faces_are_grouped_alike(tmp_path):
+    """Two parts of one BREP finished differently are different meshes of the same figures, not one."""
+    import xml.etree.ElementTree as ElementTree
+
+    import export_world
+
+    one_way = [0.2, 0.2, 0.3, 0.3, 0.3, 0.3]  # its 0.2 surface is faces 1 and 2
+    another = [0.2, 0.4, 0.2, 0.4, 0.4, 0.4]  # its 0.2 surface is faces 1 and 3
+    parts = [
+        {"name": "//p:%s" % label, "label": label, "kind": "part", "brep": b"BOARD", "shape": _box()}
+        for label in ("first", "second", "third")
+    ]
+    root = {"name": "//p:bench", "label": "bench", "kind": "scene", "assembly": parts}
+    properties = {
+        "//p:first": {"physics": {"mass": 1.0, "friction": 0.3, export_world.FACE_FRICTION: one_way}},
+        "//p:second": {"physics": {"mass": 1.0, "friction": 0.4, export_world.FACE_FRICTION: another}},
+        "//p:third": {"physics": {"mass": 1.0, "friction": 0.3, export_world.FACE_FRICTION: one_way}},
+    }
+    path = tmp_path / "bench.world"
+
+    result = export_world.process(str(path), {"shape_tree": root, "wrapped": object(), "properties": properties})
+
+    assert result["success"], result
+    world = ElementTree.parse(str(path)).getroot().find("world")
+
+    def collisions(label):
+        link = world.find("model[@name='%s']/link" % label)
+        return [
+            (c.find("surface/friction/ode/mu").text, c.find("geometry/mesh/uri").text)
+            for c in link.findall("collision")
+        ]
+
+    first, second, third = collisions("first"), collisions("second"), collisions("third")
+    assert [mu for mu, _uri in first] == ["0.2", "0.3"]
+    assert [mu for mu, _uri in second] == ["0.2", "0.4"]
+    # The same figure on other faces is another mesh...
+    assert second[0][1] != first[0][1]
+    # ...and the same faces are the same mesh, written once.
+    assert third == first
+    assert len(set(uri for _mu, uri in first + second + third)) == 4
+
+
 # A board along +Y, as PartCAD hands it: its four faces along the board planed,
 # the grain at 90 on each by PartCAD's convention, and its two ends crosscut,
 # which grip alike every way. The box's faces are -X, +X, -Y, +Y, -Z, +Z.
@@ -1179,8 +1258,8 @@ def test_faces_that_grip_differently_along_their_lay_are_one_surface_along_the_w
 
     groups = export_world.collision_groups(_box(), BOARD)
 
-    assert [surface for surface, _faces_of in groups] == [(0.17, 0.2, (0.0, 1.0, 0.0)), (0.3, 0.3, None)]
-    assert [_faces(faces) for _surface, faces in groups] == [4, 2]
+    assert [surface for surface, _faces_of, _indices in groups] == [(0.17, 0.2, (0.0, 1.0, 0.0)), (0.3, 0.3, None)]
+    assert [_faces(faces) for _surface, faces, _indices in groups] == [4, 2]
 
 
 def test_lays_that_run_different_ways_are_different_surfaces():
@@ -1193,7 +1272,7 @@ def test_lays_that_run_different_ways_are_different_surfaces():
 
     groups = export_world.collision_groups(_box(), turned)
 
-    assert [surface for surface, _faces_of in groups] == [
+    assert [surface for surface, _faces_of, _indices in groups] == [
         (0.17, 0.2, (0.0, 0.0, 1.0)),
         (0.3, 0.3, None),
         (0.17, 0.2, (0.0, 1.0, 0.0)),
@@ -1207,7 +1286,7 @@ def test_a_lay_that_cannot_be_placed_grips_with_its_lower_figure_every_way(monke
 
     groups = export_world.collision_groups(_box(), BOARD)
 
-    assert [surface for surface, _faces_of in groups] == [(0.17, 0.17, None), (0.3, 0.3, None)]
+    assert [surface for surface, _faces_of, _indices in groups] == [(0.17, 0.17, None), (0.3, 0.3, None)]
 
 
 def test_a_surface_with_a_lay_is_written_with_both_figures_and_the_way_it_runs(tmp_path):
