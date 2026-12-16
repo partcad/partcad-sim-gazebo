@@ -47,10 +47,11 @@ instant once the run is over; see 'Film'.
 **What it can do.** PartCAD asks a plugin what it can do before it writes the
 world for it -- a request saying ``"api": "caps"`` (see 'wrapper_simulate' in
 PartCAD), which this answers without looking for Gazebo at all; see 'CAPS'.
-What it says is that friction is applied face by face: Gazebo Harmonic's DART
-gives every ``<collision>`` its own coefficients, so PartCAD hands a part whose
-faces are finished to grip differently a friction per face, and the exporter
-writes a collision per friction ('collision_groups' in 'export_world.py').
+What it says is that friction is applied face by face and along a direction:
+Gazebo Harmonic's DART gives every ``<collision>`` its own ``<mu>``, ``<mu2>``
+and ``<fdir1>``, so PartCAD hands a part whose faces grip differently a
+friction per face, along and across each face's lay, and the exporter writes a
+collision per surface ('collision_groups' in 'export_world.py').
 
 **Why the clock is read out of the messages.** Gazebo runs at a real-time
 factor of about one, so waiting ten wall-clock seconds is *nearly* ten seconds of
@@ -2708,13 +2709,17 @@ def fill(reading, streams, warnings, patience=PATIENCE, names=AS_WRITTEN, late=N
 
 # What this plugin can do, as it answers PartCAD's 'caps' request.
 #
-# 'friction': the granularities friction is applied at. Every engine applies one
-# per part; Gazebo Harmonic's DART applies one per collision element as well --
+# 'friction': how finely friction is applied. Every engine applies one per part;
+# Gazebo Harmonic's DART applies one per collision element as well --
 # gz-physics hands each '<collision>' its own '<mu>' and '<mu2>' (DART 6.10 and
 # later, which every Harmonic is built with), and a contact takes the lesser of
-# the two sides' -- and this package's exporter writes a collision per friction
-# for a part PartCAD hands a friction per face. So 'face'.
-CAPS = {"friction": ["part", "face"]}
+# the two sides' -- and this package's exporter writes a collision per surface
+# for a part PartCAD hands a friction per face. So 'face'. And it applies the
+# first coefficient along '<fdir1>', a direction in the collision's own frame
+# (DART turns it by the shape node's transform where no frame is named), and
+# the second across it: so 'direction', and every face comes with both figures
+# and the angle of its lay.
+CAPS = {"friction": ["part", "face", "direction"]}
 
 # The request key PartCAD names the api it asks under, and the one api beside a
 # run. Twins of 'API_KEY' and 'CAPS_API' in PartCAD's 'wrapper_simulate'.

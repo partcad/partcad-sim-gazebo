@@ -43,10 +43,11 @@ exporter writes what it returns:
   * every part welded into a body is a ``<visual>`` and a ``<collision>`` of
     its link, at its place in the body, both referencing a mesh written next to
     the world file; the link's ``<inertial>`` is the body's, its parts combined
-    by PartCAD. A part PartCAD hands a friction per face -- one whose faces are
-    finished to grip differently, for a run whose plugin says its engine
-    applies friction face by face -- is a ``<collision>`` per friction instead,
-    each the mesh of the faces that grip with it (see 'collision_groups'),
+    by PartCAD. A part PartCAD hands a friction per face -- one whose faces grip
+    differently by their material and finish, for a run whose plugin says its
+    engine applies friction face by face -- is a ``<collision>`` per surface
+    instead, each the mesh of the faces that grip so, with its ``<mu>`` and,
+    along a lay, its ``<mu2>`` and ``<fdir1>`` (see 'collision_groups'),
   * every joint is one SDFormat joint of SDFormat's own type, by what
     'kinematics.classify' says it is (see 'Planner.jointed', and section 8.13.4
     of PartCAD's simulation design record): a ``revolute`` -- never a
@@ -263,9 +264,10 @@ SURFACE_PHYSICS = {
 # them either.
 #
 # 'faceFriction' is a friction per face, which PartCAD hands a part whose faces
-# are finished to grip differently (its 'partcad.face_friction'): it is written
-# as a '<collision>' per friction, each with its own '<mu>' (see
-# 'collision_groups').
+# grip differently by their material and finish (its 'partcad.face_friction'):
+# it is written as a '<collision>' per surface, each with its own '<mu>' and,
+# where it grips differently along its lay than across it, '<mu2>' and the
+# '<fdir1>' the lay runs along (see 'collision_groups').
 FACE_FRICTION = "faceFriction"
 
 SDF_STATED = (
@@ -463,23 +465,98 @@ def mesh_reference(shape, node, link_name, state, part=None):
     return state["mesh_prefix"] + mesh_file
 
 
+def _surface_of(entry):
+    """(along, across, direction) of one face's entry of PartCAD's 'faceFriction', or None for none.
+
+    An entry is '[along, across, direction]': the two coefficients and the angle
+    of the face's lay in degrees, or None for a face that grips alike every way.
+    A bare number, as the first PartCAD to hand a friction per face wrote one, is
+    that figure every way.
+    """
+    if entry is None or isinstance(entry, bool):
+        return None
+    if isinstance(entry, (int, float)):
+        return (float(entry), float(entry), None)
+    if isinstance(entry, (list, tuple)) and len(entry) == 3:
+        along, across, direction = entry
+        if along is None or across is None:
+            return None
+        return (float(along), float(across), None if direction is None else float(direction))
+    return None
+
+
+def face_normal(face):
+    """The outward normal of a face at the middle of its parameter range, as a tuple; None where it has none."""
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.BRepLProp import BRepLProp_SLProps
+    from OCP.TopAbs import TopAbs_REVERSED
+    from OCP.TopoDS import TopoDS
+
+    face = TopoDS.Face_s(face)
+    surface = BRepAdaptor_Surface(face)
+    u = (surface.FirstUParameter() + surface.LastUParameter()) / 2.0
+    v = (surface.FirstVParameter() + surface.LastVParameter()) / 2.0
+    props = BRepLProp_SLProps(surface, u, v, 1, 1e-7)
+    if not props.IsNormalDefined():
+        return None
+    normal = props.Normal()
+    if face.Orientation() == TopAbs_REVERSED:
+        normal.Reverse()
+    return (normal.X(), normal.Y(), normal.Z())
+
+
+def _lay_vector(face, angle):
+    """The direction a face's lay runs, in the part's frame, rounded and signed the one way; None where none.
+
+    By PartCAD's convention ('lay.py' in its sandbox contract, which a PartCAD
+    that hands a direction has): 'angle' degrees on the face from the part's +Z
+    laid on it, or its +X where +Z is the normal, counter-clockwise about the
+    outward normal. A lay is a line, so its sign is made the one whose first
+    component that is not nought is positive: two faces of a board, one
+    either side, then share one direction and one '<collision>'.
+    """
+    if angle is None:
+        return None
+    try:
+        import lay
+    except ImportError:
+        return None
+    normal = face_normal(face)
+    if normal is None:
+        return None
+    vector = [round(component, 6) + 0.0 for component in lay.direction(normal, angle)]
+    for component in vector:
+        if component != 0.0:
+            if component < 0.0:
+                vector = [-c + 0.0 for c in vector]
+            break
+    return tuple(vector)
+
+
 def collision_groups(shape, frictions):
-    """[(friction, faces)] of a part handed a friction per face, a compound of its faces per friction; or None.
+    """[(surface, faces)] of a part handed a friction per face, a compound of its faces per surface; or None.
 
-    Gazebo's DART applies friction to one collision element at a time -- each
-    '<collision>' is a shape node with its own coefficients, and a contact takes
-    the lesser of the two sides' (DART's default contact surface handler) -- so
-    a part whose faces grip differently is written as a '<collision>' per
-    friction, each the mesh of the faces that grip with it. Together they are
-    the part's surface, every face once; apart, each is an open mesh, which
-    DART collides as the triangles it is, as it does a closed one.
+    'surface' is '(along, across, direction)': the two coefficients and the
+    vector the first applies along, in the part's frame, or None for a surface
+    that grips alike every way. Gazebo's DART applies friction to one collision
+    element at a time -- each '<collision>' is a shape node with its own '<mu>',
+    '<mu2>' and '<fdir1>', and a contact takes the lesser of the two sides'
+    (DART's default contact surface handler) -- so a part whose faces grip
+    differently is written as a '<collision>' per surface, each the mesh of the
+    faces that grip so. Together they are the part's surface, every face once;
+    apart, each is an open mesh, which DART collides as the triangles it is, as
+    it does a closed one.
 
-    'frictions' is PartCAD's, one per face in 'TopExp::MapShapes' order, which is
-    the order the faces are found in here. None, so that the part is written
-    whole with its one friction, when the count does not match the shape's
-    faces (the shape is not the one PartCAD counted) or every face grips alike.
-    In the order each friction is first met, so that the file is the same on
-    every run.
+    'frictions' is PartCAD's 'faceFriction', one entry per face in
+    'TopExp::MapShapes' order, which is the order the faces are found in here.
+    Faces whose lays run different ways are different surfaces even where the
+    figures are the same: '<fdir1>' is one vector per collision. A lay this
+    cannot place -- no normal, no 'lay' to read the angle with -- is dropped,
+    and the face grips with its lower figure every way. None, so that the part
+    is written whole with its one friction, when the count does not match the
+    shape's faces (the shape is not the one PartCAD counted) or every face
+    grips alike. In the order each surface is first met, so that the file is
+    the same on every run.
     """
     if not isinstance(frictions, (list, tuple)) or not frictions:
         return None
@@ -495,17 +572,27 @@ def collision_groups(shape, frictions):
         return None
     grouped = {}
     for index in range(1, faces.Extent() + 1):
-        grouped.setdefault(frictions[index - 1], []).append(faces.FindKey(index))
+        face = faces.FindKey(index)
+        found = _surface_of(frictions[index - 1])
+        if found is not None:
+            along, across, angle = found
+            vector = _lay_vector(face, angle) if along != across else None
+            if vector is None:
+                lower = min(along, across)
+                found = (lower, lower, None)
+            else:
+                found = (along, across, vector)
+        grouped.setdefault(found, []).append(face)
     if len(grouped) < 2:
         return None
     groups = []
     builder = BRep_Builder()
-    for friction, members in grouped.items():
+    for surface, members in grouped.items():
         compound = TopoDS_Compound()
         builder.MakeCompound(compound)
         for face in members:
             builder.Add(compound, face)
-        groups.append((friction, compound))
+        groups.append((surface, compound))
     return groups
 
 
@@ -1141,13 +1228,17 @@ def write_link(model, plan, state):
         collisions = [(None, uri, physics)]
         if groups is not None:
             collisions = []
-            for number, (friction, faces) in enumerate(groups):
+            for number, (found, faces) in enumerate(groups):
                 surface = dict(physics)
-                if friction is None:
-                    surface.pop("friction", None)
-                else:
-                    surface["friction"] = float(friction)
-                face_uri = mesh_reference(faces, part.node, plan.name, state, part=("mu%d" % number, friction))
+                for name in ("friction", "friction2", "frictionDirection"):
+                    surface.pop(name, None)
+                if found is not None:
+                    along, across, vector = found
+                    surface["friction"] = along
+                    if vector is not None:
+                        surface["friction2"] = across
+                        surface["frictionDirection"] = list(vector)
+                face_uri = mesh_reference(faces, part.node, plan.name, state, part=("mu%d" % number, found))
                 collisions.append((number, face_uri, surface))
         for kind, element_uri, surface, number in [("visual", uri, physics, None)] + [
             ("collision", element_uri, surface, number) for number, element_uri, surface in collisions

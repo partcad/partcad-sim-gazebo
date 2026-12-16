@@ -638,20 +638,26 @@ the world — SDFormat spells it `<surface><friction><ode><mu>` — and the
 simulation answers for the material the part is actually made of. A part that
 states neither gets the simulator's own default, which is a number nobody chose.
 
-What decides the surface is its **finish**, and a finish of one substance
-states a `mu` of its own: timber planed slides at 0.17 where the same timber
-sawn grips at 0.23 (EN 1995-2). A part given such a finish as a whole grips
-with it instead of its material's. A part whose faces are finished one by one —
-dimensional lumber, planed on its faces and sawn on its edges — grips with each
-face's finish here, because Gazebo can: its DART gives every `<collision>` its
-own coefficients. So the simulation says so when PartCAD asks what it can do
-(`{"friction": ["part", "face"]}`, see `CAPS` in `simulate_gazebo.py`), PartCAD
-hands such a part a friction per face, and the exporter writes a `<collision>`
-per friction, each the mesh of the faces that grip with it, beside the one
-`<visual>` of the whole part (`collision_groups` in `export_world.py`). A
-simulation plugin whose engine applies one friction per part — MuJoCo's — is
-handed one per part instead, and its run warns about the parts that lose their
-faces' figures that way.
+A surface is a material with a **finish**, and the package that introduces the
+material lists how it grips in each finish it can be given, along the surface's
+lay and across it: timber planed slides at 0.17 along its grain and 0.20 across
+it, sawn at 0.23 and 0.30 (EN 1995-2). The finish says where its lay runs on a
+face, as its `direction`, an angle by PartCAD's convention. A part as a whole
+grips with the lower of its material's figures for the finish it is given.
+
+A part whose faces are finished one by one -- dimensional lumber, planed along
+its length and crosscut at its ends -- grips with each face's own figures here,
+because Gazebo can take them: its DART gives every `<collision>` its own
+`<mu>`, `<mu2>` and `<fdir1>`, the direction the first applies along, in the
+collision's own frame. So the simulation says so when PartCAD asks what it can
+do (`{"friction": ["part", "face", "direction"]}`, see `CAPS` in
+`simulate_gazebo.py`), PartCAD hands such a part a friction per face with the
+angle of each face's lay, and the exporter writes a `<collision>` per surface --
+the faces that grip alike and whose lays run the same way -- each the mesh of
+those faces, beside the one `<visual>` of the whole part (`collision_groups` in
+`export_world.py`). A simulation plugin whose engine applies one friction per
+part -- MuJoCo's -- is handed one per part instead, and its run warns about the
+parts that lose their faces' figures that way.
 
 PartCAD writes each surface's own coefficient and says nothing about how the two
 sides of a contact combine: that is Gazebo's model rather than the part's. DART

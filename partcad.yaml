@@ -201,13 +201,14 @@ docs:
 
     ### Friction, face by face
 
-    A part's friction is what it states, else its finish's `mu`, else its
-    material's. A part whose faces are finished one by one -- lumber, planed
-    on its faces and sawn at its ends -- grips with each face's finish here,
-    because Gazebo's DART gives every `<collision>` its own coefficients: the
-    simulation says so when PartCAD asks what it can do, and the world
-    writes a `<collision>` per friction. A contact takes the lesser of the
-    two sides'.
+    A material lists how it grips in each finish, along the surface's lay and
+    across it, and a finish says where its lay runs on a face. A part whose
+    faces are finished one by one -- lumber, planed along its length and
+    crosscut at its ends -- grips with each face's own figures here, because
+    Gazebo's DART gives every `<collision>` its own `<mu>`, `<mu2>` and
+    `<fdir1>`: the simulation says so when PartCAD asks what it can do, and
+    the world writes a `<collision>` per surface. A contact takes the lesser
+    of the two sides'.
 
 export:
   world:
@@ -369,11 +370,12 @@ simulation:
     #
     # Not here: whether a part is handed a friction per face. That is what
     # this plugin says it can do when PartCAD asks (its 'caps' api, answered by
-    # 'CAPS' in simulate_gazebo.py) -- friction applied face by face, which
-    # Gazebo's DART does for every '<collision>' -- and PartCAD then has the
-    # exporter above write a collision per friction for a part whose faces are
-    # finished to grip differently. A PartCAD that does not ask hands one
-    # friction per part, as it always did.
+    # 'CAPS' in simulate_gazebo.py) -- friction applied face by face and along
+    # a direction, which Gazebo's DART does for every '<collision>' -- and
+    # PartCAD then has the exporter above write a collision per surface, with
+    # its '<mu>', '<mu2>' and '<fdir1>', for a part whose faces grip
+    # differently. A PartCAD that does not ask hands one friction per part, as
+    # it always did.
     formatOptions:
       static: false
       self_collide: true

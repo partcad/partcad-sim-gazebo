@@ -379,4 +379,4 @@ def test_asked_what_it_can_do_it_says_friction_per_face_without_looking_for_gaze
 
     answer = sim.process(None, {"api": "caps", "timeout": 60.0})
 
-    assert answer == {"success": True, "caps": {"friction": ["part", "face"]}}
+    assert answer == {"success": True, "caps": {"friction": ["part", "face", "direction"]}}

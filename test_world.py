@@ -1080,8 +1080,10 @@ def test_the_faces_of_a_part_are_grouped_by_the_friction_partcad_hands_each():
 
     groups = export_world.collision_groups(_box(), [0.23, 0.23, 0.17, 0.17, 0.17, 0.17])
 
-    assert [friction for friction, _faces_of in groups] == [0.23, 0.17]
-    assert [_faces(faces) for _friction, faces in groups] == [2, 4]
+    # A bare number, as the first PartCAD to hand a friction per face wrote one,
+    # is that figure every way.
+    assert [surface for surface, _faces_of in groups] == [(0.23, 0.23, None), (0.17, 0.17, None)]
+    assert [_faces(faces) for _surface, faces in groups] == [2, 4]
 
 
 @pytest.mark.parametrize(
@@ -1090,6 +1092,7 @@ def test_the_faces_of_a_part_are_grouped_by_the_friction_partcad_hands_each():
         None,
         [],
         [0.17] * 6,  # every face grips alike: the part, whole
+        [[0.17, 0.17, None]] * 6,
         [0.17, 0.23],  # not the shape PartCAD counted
     ],
 )
@@ -1156,3 +1159,77 @@ def test_a_part_handed_one_friction_is_one_collision_as_it_always_was(tmp_path):
     (collision,) = link.findall("collision")
     assert collision.get("name") == "board_link_collision_0"
     assert collision.find("surface/friction/ode/mu").text == "0.3"
+
+
+# A board along +Y, as PartCAD hands it: its four faces along the board planed,
+# the grain at 90 on each by PartCAD's convention, and its two ends crosscut,
+# which grip alike every way. The box's faces are -X, +X, -Y, +Y, -Z, +Z.
+BOARD = [[0.17, 0.2, 90.0], [0.17, 0.2, 90.0], [0.3, 0.3, None], [0.3, 0.3, None], [0.17, 0.2, 90.0], [0.17, 0.2, 90.0]]
+
+
+def _needs_lay():
+    """The convention a lay's angle is read by ships with the PartCAD that hands one ('lay.py')."""
+    pytest.importorskip("lay", reason="this PartCAD hands no lay, and has no 'lay' to read one with")
+
+
+def test_faces_that_grip_differently_along_their_lay_are_one_surface_along_the_way_it_runs():
+    import export_world
+
+    _needs_lay()
+
+    groups = export_world.collision_groups(_box(), BOARD)
+
+    assert [surface for surface, _faces_of in groups] == [(0.17, 0.2, (0.0, 1.0, 0.0)), (0.3, 0.3, None)]
+    assert [_faces(faces) for _surface, faces in groups] == [4, 2]
+
+
+def test_lays_that_run_different_ways_are_different_surfaces():
+    import export_world
+
+    _needs_lay()
+
+    # At 0 on the sides, the lay runs up them, +Z; at 90 on the top and bottom, along +Y.
+    turned = [[0.17, 0.2, 0.0]] * 2 + [[0.3, 0.3, None]] * 2 + [[0.17, 0.2, 90.0]] * 2
+
+    groups = export_world.collision_groups(_box(), turned)
+
+    assert [surface for surface, _faces_of in groups] == [
+        (0.17, 0.2, (0.0, 0.0, 1.0)),
+        (0.3, 0.3, None),
+        (0.17, 0.2, (0.0, 1.0, 0.0)),
+    ]
+
+
+def test_a_lay_that_cannot_be_placed_grips_with_its_lower_figure_every_way(monkeypatch):
+    import export_world
+
+    monkeypatch.setattr(export_world, "_lay_vector", lambda face, angle: None)
+
+    groups = export_world.collision_groups(_box(), BOARD)
+
+    assert [surface for surface, _faces_of in groups] == [(0.17, 0.17, None), (0.3, 0.3, None)]
+
+
+def test_a_surface_with_a_lay_is_written_with_both_figures_and_the_way_it_runs(tmp_path):
+    import xml.etree.ElementTree as ElementTree
+
+    import export_world
+
+    _needs_lay()
+
+    board = {"name": "//p:board", "label": "board", "kind": "part", "brep": b"BOARD", "shape": _box()}
+    root = {"name": "//p:bench", "label": "bench", "kind": "scene", "assembly": [board]}
+    properties = {"//p:board": {"physics": {"mass": 1.0, "friction": 0.3, export_world.FACE_FRICTION: BOARD}}}
+    path = tmp_path / "bench.world"
+
+    result = export_world.process(str(path), {"shape_tree": root, "wrapped": object(), "properties": properties})
+
+    assert result["success"], result
+    planed, ends = ElementTree.parse(str(path)).getroot().find("world/model[@name='board']/link").findall("collision")
+    assert planed.find("surface/friction/ode/mu").text == "0.17"
+    assert planed.find("surface/friction/ode/mu2").text == "0.2"
+    assert planed.find("surface/friction/ode/fdir1").text == "0.0 1.0 0.0"
+    # The ends grip alike every way: one coefficient, and no direction to apply it along.
+    assert ends.find("surface/friction/ode/mu").text == "0.3"
+    assert ends.find("surface/friction/ode/mu2") is None
+    assert ends.find("surface/friction/ode/fdir1") is None
