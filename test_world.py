@@ -547,7 +547,8 @@ def test_import_scene_refuses_to_overwrite_an_existing_scene(world_scene):
     from partcad.actions.scene import import_scene_action
 
     project, _scene = world_scene
-    with pytest.raises(ValueError, match="already has a scene named 'warehouse'"):
+    # Both wordings: PartCAD's own, which it has rephrased.
+    with pytest.raises(ValueError, match="already (has a scene named|declares the scene) 'warehouse'"):
         import_scene_action(project, "sim-gazebo:world", os.path.join(project.config_dir, "warehouse.world"), {})
 
 
@@ -1050,3 +1051,108 @@ def test_a_world_written_here_reads_back_as_the_same_arrangement(export_world, t
 
     cylinder = models[1]["links"][0]
     assert cylinder["location"][0] == pytest.approx([0.0, 0.0, 10.0])
+
+
+#
+# A friction per face
+#
+
+
+def _box():
+    """A 10 x 20 x 30 mm box as a live shape: six faces, in 'TopExp::MapShapes' order -X, +X, -Y, +Y, -Z, +Z."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+
+    return BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape()
+
+
+def _faces(shape):
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    from OCP.TopExp import TopExp
+
+    found = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, found)
+    return found.Extent()
+
+
+def test_the_faces_of_a_part_are_grouped_by_the_friction_partcad_hands_each():
+    import export_world
+
+    groups = export_world.collision_groups(_box(), [0.23, 0.23, 0.17, 0.17, 0.17, 0.17])
+
+    assert [friction for friction, _faces_of in groups] == [0.23, 0.17]
+    assert [_faces(faces) for _friction, faces in groups] == [2, 4]
+
+
+@pytest.mark.parametrize(
+    "frictions",
+    [
+        None,
+        [],
+        [0.17] * 6,  # every face grips alike: the part, whole
+        [0.17, 0.23],  # not the shape PartCAD counted
+    ],
+)
+def test_a_part_with_nothing_to_split_is_collided_whole(frictions):
+    import export_world
+
+    assert export_world.collision_groups(_box(), frictions) is None
+
+
+def test_a_part_finished_face_by_face_is_a_collision_per_friction_and_one_visual(tmp_path):
+    """What Gazebo's DART applies friction to is a '<collision>', so one per friction, each its own mesh."""
+    import xml.etree.ElementTree as ElementTree
+
+    import export_world
+
+    board = {"name": "//p:board", "label": "board", "kind": "part", "brep": b"BOARD", "shape": _box()}
+    root = {"name": "//p:bench", "label": "bench", "kind": "scene", "assembly": [board]}
+    properties = {
+        "//p:board": {
+            "physics": {
+                "mass": 1.0,
+                "friction": 0.3,
+                "contactStiffness": 1e6,
+                export_world.FACE_FRICTION: [0.23, 0.23, 0.17, 0.17, 0.17, 0.17],
+            }
+        }
+    }
+    path = tmp_path / "bench.world"
+
+    result = export_world.process(
+        str(path), {"shape_tree": root, "wrapped": object(), "properties": properties, "static": False}
+    )
+
+    assert result["success"], result
+    link = ElementTree.parse(str(path)).getroot().find("world/model[@name='board']/link")
+    (visual,) = link.findall("visual")
+    collisions = link.findall("collision")
+    assert [c.find("surface/friction/ode/mu").text for c in collisions] == ["0.23", "0.17"]
+    # Everything else the part says about touching things is on every one.
+    assert {c.find("surface/contact/ode/kp").text for c in collisions} == {"1000000.0"}
+    assert len({c.get("name") for c in collisions}) == 2
+    uris = [c.find("geometry/mesh/uri").text for c in collisions]
+    assert len(set(uris + [visual.find("geometry/mesh/uri").text])) == 3
+    for uri in uris:
+        assert os.path.getsize(str(tmp_path / uri)) > 0
+    assert sorted(result["meshes"]) == sorted(set(uris + [visual.find("geometry/mesh/uri").text]))
+    # Written, so not reported as something SDFormat cannot say.
+    assert export_world.FACE_FRICTION not in result["unsupported"]
+
+
+def test_a_part_handed_one_friction_is_one_collision_as_it_always_was(tmp_path):
+    import xml.etree.ElementTree as ElementTree
+
+    import export_world
+
+    board = {"name": "//p:board", "label": "board", "kind": "part", "brep": b"BOARD", "shape": _box()}
+    root = {"name": "//p:bench", "label": "bench", "kind": "scene", "assembly": [board]}
+    properties = {"//p:board": {"physics": {"mass": 1.0, "friction": 0.3}}}
+    path = tmp_path / "bench.world"
+
+    export_world.process(str(path), {"shape_tree": root, "wrapped": object(), "properties": properties})
+
+    link = ElementTree.parse(str(path)).getroot().find("world/model[@name='board']/link")
+    (collision,) = link.findall("collision")
+    assert collision.get("name") == "board_link_collision_0"
+    assert collision.find("surface/friction/ode/mu").text == "0.3"

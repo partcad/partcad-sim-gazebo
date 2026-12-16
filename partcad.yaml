@@ -355,6 +355,14 @@ simulation:
     # because the plugin is what knows it. For the same reason it asks for the
     # bodies of a mechanism to collide with each other, which SDFormat says they
     # do not.
+    #
+    # Not here: whether a part is handed a friction per face. That is what
+    # this plugin says it can do when PartCAD asks (its 'caps' api, answered by
+    # 'CAPS' in simulate_gazebo.py) -- friction applied face by face, which
+    # Gazebo's DART does for every '<collision>' -- and PartCAD then has the
+    # exporter above write a collision per friction for a part whose faces are
+    # finished to grip differently. A PartCAD that does not ask hands one
+    # friction per part, as it always did.
     formatOptions:
       static: false
       self_collide: true

@@ -43,7 +43,10 @@ exporter writes what it returns:
   * every part welded into a body is a ``<visual>`` and a ``<collision>`` of
     its link, at its place in the body, both referencing a mesh written next to
     the world file; the link's ``<inertial>`` is the body's, its parts combined
-    by PartCAD,
+    by PartCAD. A part PartCAD hands a friction per face -- one whose faces are
+    finished to grip differently, for a run whose plugin says its engine
+    applies friction face by face -- is a ``<collision>`` per friction instead,
+    each the mesh of the faces that grip with it (see 'collision_groups'),
   * every joint is one SDFormat joint of SDFormat's own type, by what
     'kinematics.classify' says it is (see 'Planner.jointed', and section 8.13.4
     of PartCAD's simulation design record): a ``revolute`` -- never a
@@ -258,10 +261,18 @@ SURFACE_PHYSICS = {
 # the one that buoys a body in a fluid at its centre of buoyancy. This one
 # writes no fluid (see MEDIUM_NOT_WRITTEN), so nothing is lost by not writing
 # them either.
+#
+# 'faceFriction' is a friction per face, which PartCAD hands a part whose faces
+# are finished to grip differently (its 'partcad.face_friction'): it is written
+# as a '<collision>' per friction, each with its own '<mu>' (see
+# 'collision_groups').
+FACE_FRICTION = "faceFriction"
+
 SDF_STATED = (
     frozenset(("mass", "centerOfMass", "inertiaOrientation", "inertia", "density", "volume", "centerOfVolume"))
     | frozenset(LINK_PHYSICS)
     | frozenset(SURFACE_PHYSICS)
+    | {FACE_FRICTION}
 )
 
 
@@ -429,20 +440,73 @@ def write_mesh(shape, path, options):
         raise Exception("Failed to write the mesh file: %s" % path)
 
 
-def mesh_reference(shape, node, link_name, state):
+def mesh_reference(shape, node, link_name, state, part=None):
     """Write 'shape' out as a mesh (or reuse one) and return the SDFormat URI.
 
     An identical shape used twice - a repeated fastener, a row of pallets -
-    shares one mesh file, the way a world written by hand would.
+    shares one mesh file, the way a world written by hand would. 'part' names
+    one of several meshes the shape is written as (see 'collision_groups'),
+    which is a mesh of its own, shared the same way.
     """
     key = node.get(ocp_serialize.KEY_BREP)
+    if part is not None:
+        key = (key, part)
     mesh_file = state["meshes"].get(key)
     if mesh_file is None:
-        mesh_name = state["mesh_names"].derive(node.get("label") or link_name, "mesh")
+        stem = node.get("label") or link_name
+        if part is not None:
+            stem = "%s_%s" % (stem, part[0])
+        mesh_name = state["mesh_names"].derive(stem, "mesh")
         mesh_file = "%s/%s.stl" % (state["mesh_dir_name"], mesh_name)
         write_mesh(shape, os.path.join(state["mesh_dir"], "%s.stl" % mesh_name), state["options"])
         state["meshes"][key] = mesh_file
     return state["mesh_prefix"] + mesh_file
+
+
+def collision_groups(shape, frictions):
+    """[(friction, faces)] of a part handed a friction per face, a compound of its faces per friction; or None.
+
+    Gazebo's DART applies friction to one collision element at a time -- each
+    '<collision>' is a shape node with its own coefficients, and a contact takes
+    the lesser of the two sides' (DART's default contact surface handler) -- so
+    a part whose faces grip differently is written as a '<collision>' per
+    friction, each the mesh of the faces that grip with it. Together they are
+    the part's surface, every face once; apart, each is an open mesh, which
+    DART collides as the triangles it is, as it does a closed one.
+
+    'frictions' is PartCAD's, one per face in 'TopExp::MapShapes' order, which is
+    the order the faces are found in here. None, so that the part is written
+    whole with its one friction, when the count does not match the shape's
+    faces (the shape is not the one PartCAD counted) or every face grips alike.
+    In the order each friction is first met, so that the file is the same on
+    every run.
+    """
+    if not isinstance(frictions, (list, tuple)) or not frictions:
+        return None
+    from OCP.BRep import BRep_Builder
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS_Compound
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+
+    faces = TopTools_IndexedMapOfShape()
+    TopExp.MapShapes_s(shape, TopAbs_FACE, faces)
+    if faces.Extent() != len(frictions):
+        return None
+    grouped = {}
+    for index in range(1, faces.Extent() + 1):
+        grouped.setdefault(frictions[index - 1], []).append(faces.FindKey(index))
+    if len(grouped) < 2:
+        return None
+    groups = []
+    builder = BRep_Builder()
+    for friction, members in grouped.items():
+        compound = TopoDS_Compound()
+        builder.MakeCompound(compound)
+        for face in members:
+            builder.Add(compound, face)
+        groups.append((friction, compound))
+    return groups
 
 
 def carried_inertial(physics):
@@ -1071,20 +1135,37 @@ def write_link(model, plan, state):
         pose = None if urdf_common.is_identity(part.placement) else gazebo_common.format_pose(part.placement)
         physics = dict(own)
         physics.update(part.physics)
-        for kind in ("visual", "collision"):
+        # A part whose faces grip differently is collided as a mesh per
+        # friction; every other part, and every visual, as the part.
+        groups = collision_groups(shape, physics.pop(FACE_FRICTION, None))
+        collisions = [(None, uri, physics)]
+        if groups is not None:
+            collisions = []
+            for number, (friction, faces) in enumerate(groups):
+                surface = dict(physics)
+                if friction is None:
+                    surface.pop("friction", None)
+                else:
+                    surface["friction"] = float(friction)
+                face_uri = mesh_reference(faces, part.node, plan.name, state, part=("mu%d" % number, friction))
+                collisions.append((number, face_uri, surface))
+        for kind, element_uri, surface, number in [("visual", uri, physics, None)] + [
+            ("collision", element_uri, surface, number) for number, element_uri, surface in collisions
+        ]:
             element = ElementTree.SubElement(link, kind)
-            element.set("name", "%s_%s_%d" % (plan.name, kind, index))
+            name = "%s_%s_%d" % (plan.name, kind, index)
+            element.set("name", name if number is None else "%s_%d" % (name, number))
             if pose is not None:
                 sub(element, "pose", pose)
             mesh = sub(element, "geometry/mesh")
-            sub(mesh, "uri", uri)
+            sub(mesh, "uri", element_uri)
             sub(mesh, "scale", "%s %s %s" % ((repr(MESH_SCALE),) * 3))
             if kind == "visual":
                 # The appearance belongs to the part, not to the link: a link
                 # built from several parts may well have a colour per part.
                 write_material(element, state["properties"].get(part.name) or {})
             else:
-                write_surface(element, physics)
+                write_surface(element, surface)
         state["unsupported"].update(set(part.physics) - SDF_STATED)
         written += 1
 
