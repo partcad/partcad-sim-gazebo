@@ -6,7 +6,7 @@
 #
 #   export:      write a PartCAD scene out as a `.world` file
 #   import:      read a `.world` file back in as a PartCAD scene
-#   simulation:  run one in Gazebo and say where everything ended up
+#   analysis:    run one in Gazebo and say where everything ended up
 #   open:        open one in the Gazebo GUI (`pc ide open --with gazebo`)
 #
 # They are declared together because they are one piece of knowledge. A reader
@@ -352,7 +352,7 @@ import:
       include: "included models that could not be resolved"
 
 simulation:
-  gazebo:
+  gazebo: &gazebo
     desc: Run the scene in Gazebo under gravity and report where everything ended up.
     path: simulate_gazebo.py
     # The format the scene is handed over in, resolved in this package: the
@@ -478,6 +478,14 @@ simulation:
     # is over, and encoded as WebM by FFmpeg -- the requirement above that it
     # adds. One that cannot be made in what is left of the run's budget is a
     # warning, not a failure.
+
+# The same engine under the name PartCAD has for it since 0.10.157, where
+# `simulation:` is retired. An older PartCAD reads the one above and passes this
+# one over, so both stay until `partcad:` above asks for 0.10.157 or later.
+analysis:
+  gazebo:
+    <<: *gazebo
+    kind: multibody
 
 open:
   gazebo:
